@@ -360,7 +360,7 @@ func (p *AnthropicProvider) pumpStream(resp *http.Response, chunkChan chan<- Str
 		// blocks holds partially assembled content blocks keyed by index.
 		blocks = make(map[int]*anthropicBlockState)
 		// usage accumulators fed by message_start / message_delta.
-		usageIn, usageOut int
+		usageIn, usageCached, usageOut int
 		stopReason        string
 		terminated        bool // stream completed or errored: stop reading
 	)
@@ -372,6 +372,7 @@ func (p *AnthropicProvider) pumpStream(resp *http.Response, chunkChan chan<- Str
 			FinishReason: mapAnthropicStopReason(stopReason),
 			Usage: TokenUsage{
 				InputTokens:  usageIn,
+				CachedTokens: usageCached,
 				OutputTokens: usageOut,
 				TotalTokens:  usageIn + usageOut,
 			},
@@ -433,6 +434,7 @@ func (p *AnthropicProvider) pumpStream(resp *http.Response, chunkChan chan<- Str
 		case "message_start":
 			if ev.Message != nil {
 				usageIn = ev.Message.Usage.InputTokens
+				usageCached = ev.Message.Usage.CacheReadInputTokens
 				usageOut = ev.Message.Usage.OutputTokens
 			}
 
@@ -498,6 +500,9 @@ func (p *AnthropicProvider) pumpStream(resp *http.Response, chunkChan chan<- Str
 				}
 				if ev.Usage.InputTokens > 0 {
 					usageIn = ev.Usage.InputTokens
+				}
+				if ev.Usage.CacheReadInputTokens > 0 {
+					usageCached = ev.Usage.CacheReadInputTokens
 				}
 			}
 
@@ -638,6 +643,7 @@ func convertAnthropicResponse(r *anthropicResponse) *MessageResponse {
 		FinishReason: mapAnthropicStopReason(r.StopReason),
 		Usage: TokenUsage{
 			InputTokens:  r.Usage.InputTokens,
+			CachedTokens: r.Usage.CacheReadInputTokens,
 			OutputTokens: r.Usage.OutputTokens,
 			TotalTokens:  r.Usage.InputTokens + r.Usage.OutputTokens,
 		},

@@ -33,6 +33,7 @@ type Conversation struct {
 	ResponseBuffer int
 
 	actualInputTokens  int
+	actualCachedTokens int
 	actualOutputTokens int
 	mu                 sync.Mutex
 }
@@ -68,11 +69,30 @@ func (c *Conversation) GetActualTokens() (input, output int) {
 	return c.actualInputTokens, c.actualOutputTokens
 }
 
+// AddActualCachedTokens records how much of the last request's input the
+// provider served from its prefix cache (cached_tokens /
+// cache_read_input_tokens). Mirrors AddActualTokens: the report is per
+// request, so it replaces rather than accumulates. A provider that does not
+// report cache hits leaves this at 0.
+func (c *Conversation) AddActualCachedTokens(cached int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.actualCachedTokens = cached
+}
+
+// GetActualCachedTokens returns the cached part of the last request's input.
+func (c *Conversation) GetActualCachedTokens() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.actualCachedTokens
+}
+
 // ResetActualTokens resets the real token counters.
 func (c *Conversation) ResetActualTokens() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.actualInputTokens = 0
+	c.actualCachedTokens = 0
 	c.actualOutputTokens = 0
 }
 

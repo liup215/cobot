@@ -40,7 +40,7 @@ func (a *BaseAgent) processStream(ctx context.Context, streamChan <-chan StreamC
 	// cumulative report cannot double-count; it is folded into the run once,
 	// after the stream ends.
 	var usageSeen bool
-	var usageIn, usageOut int
+	var usageIn, usageOut, usageCached int
 
 streamLoop:
 	for {
@@ -69,8 +69,9 @@ streamLoop:
 			// Accumulate real token usage from the API whenever available
 			if chunk.Usage.TotalTokens > 0 {
 				a.conversation.AddActualTokens(chunk.Usage.InputTokens, chunk.Usage.OutputTokens)
+				a.conversation.AddActualCachedTokens(chunk.Usage.CachedTokens)
 				usageSeen = true
-				usageIn, usageOut = chunk.Usage.InputTokens, chunk.Usage.OutputTokens
+				usageIn, usageOut, usageCached = chunk.Usage.InputTokens, chunk.Usage.OutputTokens, chunk.Usage.CachedTokens
 			}
 
 			if chunk.Done {
@@ -142,7 +143,7 @@ streamLoop:
 	}
 
 	if usageSeen {
-		run.addUsage(usageIn, usageOut)
+		run.addUsage(usageIn, usageOut, usageCached)
 	}
 
 	// Build the final content strings after the stream is complete.

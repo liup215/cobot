@@ -2,6 +2,7 @@ package tools
 
 import (
 	"fmt"
+	"sort"
 	"sync"
 )
 
@@ -75,7 +76,14 @@ func (r *Registry) GetInfo(name string) (*ToolInfo, error) {
 	return info, nil
 }
 
-// GetAll returns all registered tools
+// GetAll returns all registered tools.
+//
+// The result is SORTED BY NAME: Go map iteration is randomized, and the order
+// of this slice reaches the model (the AVAILABLE TOOLS section of the system
+// prompt and the native tools array). A prompt that shuffles its own tool
+// list on every request can never hit a provider prefix cache — the cache
+// matches the longest identical prefix, so one reordered tool invalidates the
+// system prompt and the whole conversation behind it.
 func (r *Registry) GetAll() []Tool {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -84,10 +92,11 @@ func (r *Registry) GetAll() []Tool {
 	for _, info := range r.tools {
 		tools = append(tools, info.Tool)
 	}
+	sortTools(tools)
 	return tools
 }
 
-// GetAllInfo returns all registered tool info
+// GetAllInfo returns all registered tool info, sorted by name (see GetAll).
 func (r *Registry) GetAllInfo() []*ToolInfo {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -96,10 +105,15 @@ func (r *Registry) GetAllInfo() []*ToolInfo {
 	for _, info := range r.tools {
 		infos = append(infos, info)
 	}
+	sort.Slice(infos, func(i, j int) bool {
+		return infos[i].Tool.Name() < infos[j].Tool.Name()
+	})
 	return infos
 }
 
-// GetForMode returns tools allowed in the given mode
+// GetForMode returns tools allowed in the given mode, sorted by name (see
+// GetAll): the loop renders this into the system prompt on EVERY request, so
+// an unstable order there costs a full cold prefix per request.
 func (r *Registry) GetForMode(mode string) []Tool {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -110,7 +124,14 @@ func (r *Registry) GetForMode(mode string) []Tool {
 			tools = append(tools, info.Tool)
 		}
 	}
+	sortTools(tools)
 	return tools
+}
+
+// sortTools orders a tool slice by name so every consumer (system prompt, wire
+// tools array) sees the same deterministic order.
+func sortTools(tools []Tool) {
+	sort.Slice(tools, func(i, j int) bool { return tools[i].Name() < tools[j].Name() })
 }
 
 // IsAllowed checks if a tool is allowed in the given mode
@@ -126,7 +147,7 @@ func (r *Registry) IsAllowed(mode string, toolName string) bool {
 	return info.IsAllowedInMode(mode)
 }
 
-// GetByCategory returns tools in a specific category
+// GetByCategory returns tools in a specific category, sorted by name.
 func (r *Registry) GetByCategory(category ToolCategory) []Tool {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -137,6 +158,7 @@ func (r *Registry) GetByCategory(category ToolCategory) []Tool {
 			tools = append(tools, info.Tool)
 		}
 	}
+	sortTools(tools)
 	return tools
 }
 

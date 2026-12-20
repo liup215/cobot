@@ -274,9 +274,30 @@ type OpenAIChoice struct {
 
 // OpenAIUsage represents token usage
 type OpenAIUsage struct {
-	PromptTokens     int `json:"prompt_tokens"`
-	CompletionTokens int `json:"completion_tokens"`
-	TotalTokens      int `json:"total_tokens"`
+	PromptTokens        int                       `json:"prompt_tokens"`
+	CompletionTokens    int                       `json:"completion_tokens"`
+	TotalTokens         int                       `json:"total_tokens"`
+	PromptTokensDetails *OpenAIPromptTokenDetails `json:"prompt_tokens_details,omitempty"`
+}
+
+// OpenAIPromptTokenDetails is the breakdown of prompt_tokens an
+// OpenAI-compatible server reports. cached_tokens is the part served from the
+// provider's prefix cache (vLLM/SGLang gateways also report
+// created_cache_tokens: the part written into the cache by this request).
+// Absent on servers that do not cache — nil, not zero, so "not reported" and
+// "reported as 0" stay distinguishable.
+type OpenAIPromptTokenDetails struct {
+	CachedTokens       int `json:"cached_tokens"`
+	CreatedCacheTokens int `json:"created_cache_tokens,omitempty"`
+}
+
+// cachedTokens returns the reported cached part of the input, 0 when the
+// server did not report the breakdown.
+func (u OpenAIUsage) cachedTokens() int {
+	if u.PromptTokensDetails == nil {
+		return 0
+	}
+	return u.PromptTokensDetails.CachedTokens
 }
 
 // OpenAIError represents an error response
@@ -583,6 +604,7 @@ func (p *OpenAIProvider) convertResponse(resp *OpenAIResponse) *MessageResponse 
 			FinishReason: "error",
 			Usage: TokenUsage{
 				InputTokens:  resp.Usage.PromptTokens,
+				CachedTokens: resp.Usage.cachedTokens(),
 				OutputTokens: resp.Usage.CompletionTokens,
 				TotalTokens:  resp.Usage.TotalTokens,
 			},
@@ -596,6 +618,7 @@ func (p *OpenAIProvider) convertResponse(resp *OpenAIResponse) *MessageResponse 
 		FinishReason:     choice.FinishReason,
 		Usage: TokenUsage{
 			InputTokens:  resp.Usage.PromptTokens,
+			CachedTokens: resp.Usage.cachedTokens(),
 			OutputTokens: resp.Usage.CompletionTokens,
 			TotalTokens:  resp.Usage.TotalTokens,
 		},
@@ -854,6 +877,7 @@ func (p *OpenAIProvider) CreateMessageStream(ctx context.Context, req *MessageRe
 				chunkChan <- StreamChunk{
 					Usage: TokenUsage{
 						InputTokens:  streamResp.Usage.PromptTokens,
+						CachedTokens: streamResp.Usage.cachedTokens(),
 						OutputTokens: streamResp.Usage.CompletionTokens,
 						TotalTokens:  streamResp.Usage.TotalTokens,
 					},

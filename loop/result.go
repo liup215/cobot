@@ -53,6 +53,13 @@ type RunResult struct {
 	// reported for each completed turn of this run. See InputTokens.
 	OutputTokens int
 
+	// CachedInputTokens is the part of InputTokens the provider served from
+	// its prefix cache (the usage report's cached_tokens /
+	// cache_read_input_tokens). Same accumulation as InputTokens: one report
+	// per completed turn. 0 when the provider does not report cache hits —
+	// it is observability, not billing (rate = CachedInputTokens/InputTokens).
+	CachedInputTokens int
+
 	// Turns is the number of completed LLM turns of this run: one per
 	// provider stream that was read to the end. Retried connection attempts
 	// and turns cut short by an error or a canceled context are not counted.
@@ -77,6 +84,9 @@ type runStats struct {
 	turns        int
 	inputTokens  int
 	outputTokens int
+	// cachedInputTokens is the cached part of inputTokens (may be 0 even
+	// when inputTokens > 0: providers that do not report cache hits).
+	cachedInputTokens int
 
 	// finalText is the deliverable of a run-ending tool call
 	// (attempt_completion `result`, plan_mode_respond `response`), captured
@@ -97,9 +107,10 @@ func newRunStats() *runStats {
 // addUsage records one turn's provider-reported usage. Streams deliver usage
 // once, on the final chunk, as the cumulative total for that turn — the value
 // is therefore added exactly once per turn, at the end of the stream.
-func (r *runStats) addUsage(input, output int) {
+func (r *runStats) addUsage(input, output, cached int) {
 	r.inputTokens += input
 	r.outputTokens += output
+	r.cachedInputTokens += cached
 }
 
 // canceledError returns a wrapped context error when ctx is done and nil
@@ -150,12 +161,13 @@ func (r *runStats) finalDeliverable() string {
 // return value of RunWithCallback.
 func (a *BaseAgent) buildRunResult(run *runStats, err error) *RunResult {
 	return &RunResult{
-		FinalText:    run.finalDeliverable(),
-		InputTokens:  run.inputTokens,
-		OutputTokens: run.outputTokens,
-		Turns:        run.turns,
-		Duration:     time.Since(run.startTime),
-		Err:          err,
+		FinalText:         run.finalDeliverable(),
+		InputTokens:       run.inputTokens,
+		OutputTokens:      run.outputTokens,
+		CachedInputTokens: run.cachedInputTokens,
+		Turns:             run.turns,
+		Duration:          time.Since(run.startTime),
+		Err:               err,
 	}
 }
 

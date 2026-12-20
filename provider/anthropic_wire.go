@@ -79,10 +79,14 @@ type anthropicRequest struct {
 }
 
 // anthropicUsage carries token counts. message_start reports input tokens,
-// message_delta reports the cumulative output tokens.
+// message_delta reports the cumulative output tokens. CacheReadInputTokens is
+// the part of the input Anthropic served from its prompt cache (the prefix
+// ending at our cache_control marker) — reported here so the loop can surface
+// cache hit rate the same way it does for OpenAI-compatible providers.
 type anthropicUsage struct {
-	InputTokens  int `json:"input_tokens"`
-	OutputTokens int `json:"output_tokens"`
+	InputTokens          int `json:"input_tokens"`
+	CacheReadInputTokens int `json:"cache_read_input_tokens,omitempty"`
+	OutputTokens         int `json:"output_tokens"`
 }
 
 // anthropicAPIError is the error object of both the HTTP error envelope and

@@ -143,6 +143,12 @@ type TokenUsage struct {
 	// InputTokens is the number of tokens in the input
 	InputTokens int
 
+	// CachedTokens is the part of InputTokens the provider served from its
+	// prefix cache (OpenAI-compatible: usage.prompt_tokens_details.cached_tokens;
+	// Anthropic: cache_read_input_tokens). 0 when the provider does not report
+	// it or nothing was cached. Observability only — billing is the provider's.
+	CachedTokens int
+
 	// OutputTokens is the number of tokens in the output
 	OutputTokens int
 
