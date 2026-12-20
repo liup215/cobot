@@ -13,9 +13,9 @@ type orderStub struct {
 	cat  ToolCategory
 }
 
-func (s orderStub) Name() string                    { return s.name }
-func (s orderStub) Description() string             { return "stub " + s.name }
-func (s orderStub) InputSchema() json.RawMessage    { return json.RawMessage(`{"type":"object"}`) }
+func (s orderStub) Name() string                 { return s.name }
+func (s orderStub) Description() string          { return "stub " + s.name }
+func (s orderStub) InputSchema() json.RawMessage { return json.RawMessage(`{"type":"object"}`) }
 func (s orderStub) Execute(context.Context, json.RawMessage) (string, error) {
 	return "", nil
 }

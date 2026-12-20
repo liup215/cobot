@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/liup215/cobot/types"
@@ -154,6 +155,14 @@ type OpenAIProvider struct {
 	// noStreamUsage opts out of stream_options.include_usage for gateways
 	// that reject the field.
 	noStreamUsage bool
+
+	// reasoningStripped is set once a gateway REFUSED the reasoning_content
+	// field in the input (HTTP 400 naming it). From then on this provider
+	// sends history without the field. It is learned at runtime, not a
+	// setting: the default policy is to replay reasoning (see
+	// buildMessages), and a provider that forbids it self-heals on the first
+	// 400 with zero configuration.
+	reasoningStripped atomic.Bool
 }
 
 // OpenAIMessage represents a message in OpenAI's format.
@@ -424,22 +433,29 @@ func (p *OpenAIProvider) outputCap(reqCap int) int {
 
 // buildMessages converts loop messages into OpenAI wire messages. The host
 // content transform runs per message (markers → multimodal parts),
-// reasoning_content rides only on assistant messages from the current turn
-// (DeepSeek requirement), and the system prompt is prepended when present.
-// Shared by the streaming and non-streaming request paths.
+// reasoning_content rides on EVERY assistant message that carries it (see
+// below), and the system prompt is prepended when present. Shared by the
+// streaming and non-streaming request paths.
+//
+// REASONING POLICY (one rule for every provider): replay the model's own
+// reasoning_content on all assistant messages in the history, not just the
+// current turn.
+//   - DeepSeek's thinking mode REQUIRES it when the request carries tools
+//     ("the reasoning_content of all previous turns should be passed back"),
+//     and answers 400 when a previous turn's reasoning is missing;
+//   - a stable history is also what keeps the provider prefix cache alive —
+//     dropping earlier turns' reasoning rewrote bytes in the middle of the
+//     prompt at every new user message, so the whole previous turn (tool
+//     calls + tool results, tens of thousands of tokens) was re-read at full
+//     price;
+//   - providers that never emit reasoning have nothing to replay, so nothing
+//     changes for them; a strict gateway that rejects the field is handled by
+//     the one-shot fallback in the two request paths (reasoningStripped).
 func (p *OpenAIProvider) buildMessages(req *MessageRequest) []OpenAIMessage {
 	openaiMessages := make([]OpenAIMessage, 0, len(req.Messages))
+	strip := p.reasoningStripped.Load()
 
-	// Determine last user index so we only attach reasoning_content to assistant messages from the current turn.
-	lastUserIndex := -1
-	for i := len(req.Messages) - 1; i >= 0; i-- {
-		if req.Messages[i].Role == types.RoleUser {
-			lastUserIndex = i
-			break
-		}
-	}
-
-	for i, msg := range req.Messages {
+	for _, msg := range req.Messages {
 		role := string(msg.Role)
 		switch msg.Role {
 		case types.RoleSystem:
@@ -458,9 +474,7 @@ func (p *OpenAIProvider) buildMessages(req *MessageRequest) []OpenAIMessage {
 				Role:    "assistant",
 				Content: p.contentFor(msg.Content, role),
 			}
-			// Attach reasoning_content only for assistant messages that belong to the current turn
-			// i.e., assistant messages that come after the last user message in the history.
-			if i > lastUserIndex && msg.ReasoningContent != "" {
+			if msg.ReasoningContent != "" && !strip {
 				openaiMsg.ReasoningContent = msg.ReasoningContent
 			}
 			if len(msg.ToolCalls) > 0 {
@@ -505,85 +519,106 @@ func buildTools(req *MessageRequest) []OpenAITool {
 	return openaiTools
 }
 
+// shouldStripReasoning reports whether an error response is a gateway
+// refusing the reasoning_content field in the input (strict validators answer
+// 400 "Unrecognized key: reasoning_content" / "reasoning_content is not
+// allowed"). Re-sending the same request without the field succeeds, and the
+// provider remembers the verdict for the rest of its life.
+func shouldStripReasoning(status int, body []byte) bool {
+	if status != http.StatusBadRequest {
+		return false
+	}
+	lower := strings.ToLower(string(body))
+	return strings.Contains(lower, "reasoning_content") || strings.Contains(lower, "reasoning content")
+}
+
 // CreateMessage sends a message to the OpenAI-compatible API
 func (p *OpenAIProvider) CreateMessage(ctx context.Context, req *MessageRequest) (*MessageResponse, error) {
 	if p.apiKey == "" {
 		return nil, fmt.Errorf("API key is required")
 	}
 
-	// Convert messages to OpenAI format (marker → parts transform and the
-	// turn-scoped reasoning_content rule live in the shared helper).
-	openaiMessages := p.buildMessages(req)
-	openaiTools := buildTools(req)
-
-	// Build request
-	openaiReq := OpenAIRequest{
-		Model:       p.model,
-		Messages:    openaiMessages,
-		Temperature: req.Temperature,
-		MaxTokens:   p.outputCap(req.MaxTokens),
-	}
-
-	// Only add tools if there are any
-	if len(openaiTools) > 0 {
-		openaiReq.Tools = openaiTools
-		// Force tool use whenever tools are provided and the agent loop signals work is pending.
-		if req.ToolChoice == ToolChoiceRequired {
-			openaiReq.ToolChoice = "required"
-		}
-	}
-
-	// Set defaults
-	if openaiReq.MaxTokens == 0 {
-		openaiReq.MaxTokens = 4096
-	}
-	if openaiReq.Temperature == 0 {
-		openaiReq.Temperature = 0.0
-	}
-
-	// Serialize request
-	jsonBody, err := json.Marshal(openaiReq)
-	if err != nil {
-		return nil, fmt.Errorf("failed to marshal request: %w", err)
-	}
-
-	// Build full URL by appending the chat completions path
 	fullURL := buildFullURL(p.baseURL)
-	logInfof("CreateMessage: Sending request to %s (tools=%d, tool_choice=%v)", fullURL, len(openaiReq.Tools), openaiReq.ToolChoice)
-	logDebugf("CreateMessage request body: %s", string(jsonBody))
+	var body []byte
+	for attempt := 0; ; attempt++ {
+		// Convert messages to OpenAI format (marker → parts transform and the
+		// reasoning policy live in the shared helper).
+		openaiMessages := p.buildMessages(req)
+		openaiTools := buildTools(req)
 
-	// Create HTTP request
-	httpReq, err := http.NewRequestWithContext(ctx, "POST", fullURL, bytes.NewBuffer(jsonBody))
-	if err != nil {
-		return nil, fmt.Errorf("failed to create request: %w", err)
-	}
-
-	// Set headers
-	p.applyHeaders(httpReq, false)
-
-	// Send request
-	logDebugf("CreateMessage: Sending HTTP request...")
-	resp, err := p.httpClient.Do(httpReq)
-	if err != nil {
-		return nil, fmt.Errorf("failed to send request: %w", err)
-	}
-	defer resp.Body.Close()
-	logDebugf("CreateMessage: Received response status: %d", resp.StatusCode)
-
-	// Read response body
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read response: %w", err)
-	}
-
-	// Check status code
-	if resp.StatusCode != http.StatusOK {
-		var openaiErr OpenAIError
-		if err := json.Unmarshal(body, &openaiErr); err == nil && openaiErr.Error.Message != "" {
-			return nil, fmt.Errorf("OpenAI API error: %s (type: %s, code: %s)",
-				openaiErr.Error.Message, openaiErr.Error.Type, openaiErr.Error.Code)
+		// Build request
+		openaiReq := OpenAIRequest{
+			Model:       p.model,
+			Messages:    openaiMessages,
+			Temperature: req.Temperature,
+			MaxTokens:   p.outputCap(req.MaxTokens),
 		}
-		return nil, fmt.Errorf("OpenAI API returned status %d: %s", resp.StatusCode, string(body))
+
+		// Only add tools if there are any
+		if len(openaiTools) > 0 {
+			openaiReq.Tools = openaiTools
+			// Force tool use whenever tools are provided and the agent loop signals work is pending.
+			if req.ToolChoice == ToolChoiceRequired {
+				openaiReq.ToolChoice = "required"
+			}
+		}
+
+		// Set defaults
+		if openaiReq.MaxTokens == 0 {
+			openaiReq.MaxTokens = 4096
+		}
+		if openaiReq.Temperature == 0 {
+			openaiReq.Temperature = 0.0
+		}
+
+		// Serialize request
+		jsonBody, err := json.Marshal(openaiReq)
+		if err != nil {
+			return nil, fmt.Errorf("failed to marshal request: %w", err)
+		}
+
+		logInfof("CreateMessage: Sending request to %s (tools=%d, tool_choice=%v)", fullURL, len(openaiReq.Tools), openaiReq.ToolChoice)
+		logDebugf("CreateMessage request body: %s", string(jsonBody))
+
+		// Create HTTP request
+		httpReq, err := http.NewRequestWithContext(ctx, "POST", fullURL, bytes.NewBuffer(jsonBody))
+		if err != nil {
+			return nil, fmt.Errorf("failed to create request: %w", err)
+		}
+
+		// Set headers
+		p.applyHeaders(httpReq, false)
+
+		// Send request
+		logDebugf("CreateMessage: Sending HTTP request...")
+		resp, err := p.httpClient.Do(httpReq)
+		if err != nil {
+			return nil, fmt.Errorf("failed to send request: %w", err)
+		}
+		logDebugf("CreateMessage: Received response status: %d", resp.StatusCode)
+
+		// Read response body
+		body, err = io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil {
+			return nil, fmt.Errorf("failed to read response: %w", err)
+		}
+
+		// Check status code
+		if resp.StatusCode != http.StatusOK {
+			if attempt == 0 && !p.reasoningStripped.Load() && shouldStripReasoning(resp.StatusCode, body) {
+				p.reasoningStripped.Store(true)
+				logInfof("CreateMessage: %s rejected reasoning_content; retrying without it for this provider", fullURL)
+				continue
+			}
+			var openaiErr OpenAIError
+			if err := json.Unmarshal(body, &openaiErr); err == nil && openaiErr.Error.Message != "" {
+				return nil, fmt.Errorf("OpenAI API error: %s (type: %s, code: %s)",
+					openaiErr.Error.Message, openaiErr.Error.Type, openaiErr.Error.Code)
+			}
+			return nil, fmt.Errorf("OpenAI API returned status %d: %s", resp.StatusCode, string(body))
+		}
+		break
 	}
 
 	// Parse response
@@ -685,84 +720,94 @@ func (p *OpenAIProvider) CreateMessageStream(ctx context.Context, req *MessageRe
 		return nil, fmt.Errorf("API key is required")
 	}
 
-	// Convert messages + tools (shared helpers; host content transform and
-	// reasoning rules included).
-	openaiMessages := p.buildMessages(req)
-	openaiTools := buildTools(req)
-
-	// Build request
-	openaiReq := OpenAIRequest{
-		Model:       p.model,
-		Messages:    openaiMessages,
-		Temperature: req.Temperature,
-		MaxTokens:   p.outputCap(req.MaxTokens),
-		Stream:      true,
-	}
-	// Ask for real token usage on a final empty-choices chunk; opt-out for
-	// gateways that reject the stream_options field.
-	if !p.noStreamUsage {
-		openaiReq.StreamOptions = &OpenAIStreamOptions{IncludeUsage: true}
-	}
-
-	// Only add tools if there are any
-	if len(openaiTools) > 0 {
-		openaiReq.Tools = openaiTools
-		// Force tool use whenever tools are provided and the agent loop signals work is pending.
-		if req.ToolChoice == ToolChoiceRequired {
-			openaiReq.ToolChoice = "required"
-		}
-	}
-
-	// Set defaults
-	if openaiReq.MaxTokens == 0 {
-		openaiReq.MaxTokens = 4096
-	}
-	if openaiReq.Temperature == 0 {
-		openaiReq.Temperature = 0.0
-	}
-
-	// Serialize request
-	jsonBody, err := json.Marshal(openaiReq)
-	if err != nil {
-		return nil, fmt.Errorf("failed to marshal request: %w", err)
-	}
-
-	// Build full URL by appending the chat completions path
 	fullURL := buildFullURL(p.baseURL)
-	logInfof("CreateMessageStream: Sending request to %s (tools=%d, tool_choice=%v)", fullURL, len(openaiReq.Tools), openaiReq.ToolChoice)
-	logDebugf("CreateMessageStream request system prompt length=%d body=%d", len(contentText(openaiReq.Messages[0].Content)), len(jsonBody))
+	var resp *http.Response
+	// Up to two attempts: the second exists only for the one-shot
+	// reasoning_content fallback when a gateway refuses the field.
+	for attempt := 0; ; attempt++ {
+		// Convert messages + tools (shared helpers; host content transform and
+		// reasoning policy included).
+		openaiMessages := p.buildMessages(req)
+		openaiTools := buildTools(req)
 
-	// Create HTTP request
-	httpReq, err := http.NewRequestWithContext(ctx, "POST", fullURL, bytes.NewBuffer(jsonBody))
-	if err != nil {
-		return nil, fmt.Errorf("failed to create request: %w", err)
-	}
-
-	// Set headers
-	p.applyHeaders(httpReq, true)
-
-	// Send request
-	resp, err := p.httpClient.Do(httpReq)
-	if err != nil {
-		// Network-level failure: retryable by the agent loop retry policy.
-		return nil, &HTTPError{Status: 0, Message: fmt.Sprintf("failed to send request: %v", err), Err: err}
-	}
-
-	// Check status code (synchronous so the caller can retry)
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		resp.Body.Close()
-		var openaiErr OpenAIError
-		msg := fmt.Sprintf("OpenAI API returned status %d: %s", resp.StatusCode, string(body))
-		if err := json.Unmarshal(body, &openaiErr); err == nil && openaiErr.Error.Message != "" {
-			msg = fmt.Sprintf("OpenAI API error: %s (type: %s, code: %s)",
-				openaiErr.Error.Message, openaiErr.Error.Type, openaiErr.Error.Code)
+		// Build request
+		openaiReq := OpenAIRequest{
+			Model:       p.model,
+			Messages:    openaiMessages,
+			Temperature: req.Temperature,
+			MaxTokens:   p.outputCap(req.MaxTokens),
+			Stream:      true,
 		}
-		return nil, &HTTPError{
-			Status:     resp.StatusCode,
-			Message:    msg,
-			RetryAfter: parseRetryAfter(resp.Header.Get("Retry-After")),
+		// Ask for real token usage on a final empty-choices chunk; opt-out for
+		// gateways that reject the stream_options field.
+		if !p.noStreamUsage {
+			openaiReq.StreamOptions = &OpenAIStreamOptions{IncludeUsage: true}
 		}
+
+		// Only add tools if there are any
+		if len(openaiTools) > 0 {
+			openaiReq.Tools = openaiTools
+			// Force tool use whenever tools are provided and the agent loop signals work is pending.
+			if req.ToolChoice == ToolChoiceRequired {
+				openaiReq.ToolChoice = "required"
+			}
+		}
+
+		// Set defaults
+		if openaiReq.MaxTokens == 0 {
+			openaiReq.MaxTokens = 4096
+		}
+		if openaiReq.Temperature == 0 {
+			openaiReq.Temperature = 0.0
+		}
+
+		// Serialize request
+		jsonBody, err := json.Marshal(openaiReq)
+		if err != nil {
+			return nil, fmt.Errorf("failed to marshal request: %w", err)
+		}
+
+		logInfof("CreateMessageStream: Sending request to %s (tools=%d, tool_choice=%v)", fullURL, len(openaiReq.Tools), openaiReq.ToolChoice)
+		logDebugf("CreateMessageStream request system prompt length=%d body=%d", len(contentText(openaiReq.Messages[0].Content)), len(jsonBody))
+
+		// Create HTTP request
+		httpReq, err := http.NewRequestWithContext(ctx, "POST", fullURL, bytes.NewBuffer(jsonBody))
+		if err != nil {
+			return nil, fmt.Errorf("failed to create request: %w", err)
+		}
+
+		// Set headers
+		p.applyHeaders(httpReq, true)
+
+		// Send request
+		resp, err = p.httpClient.Do(httpReq)
+		if err != nil {
+			// Network-level failure: retryable by the agent loop retry policy.
+			return nil, &HTTPError{Status: 0, Message: fmt.Sprintf("failed to send request: %v", err), Err: err}
+		}
+
+		// Check status code (synchronous so the caller can retry)
+		if resp.StatusCode != http.StatusOK {
+			body, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if attempt == 0 && !p.reasoningStripped.Load() && shouldStripReasoning(resp.StatusCode, body) {
+				p.reasoningStripped.Store(true)
+				logInfof("CreateMessageStream: %s rejected reasoning_content; retrying without it for this provider", fullURL)
+				continue
+			}
+			var openaiErr OpenAIError
+			msg := fmt.Sprintf("OpenAI API returned status %d: %s", resp.StatusCode, string(body))
+			if err := json.Unmarshal(body, &openaiErr); err == nil && openaiErr.Error.Message != "" {
+				msg = fmt.Sprintf("OpenAI API error: %s (type: %s, code: %s)",
+					openaiErr.Error.Message, openaiErr.Error.Type, openaiErr.Error.Code)
+			}
+			return nil, &HTTPError{
+				Status:     resp.StatusCode,
+				Message:    msg,
+				RetryAfter: parseRetryAfter(resp.Header.Get("Retry-After")),
+			}
+		}
+		break
 	}
 
 	// From here on the connection is established: stream SSE in a goroutine.

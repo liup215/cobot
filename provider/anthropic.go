@@ -361,8 +361,8 @@ func (p *AnthropicProvider) pumpStream(resp *http.Response, chunkChan chan<- Str
 		blocks = make(map[int]*anthropicBlockState)
 		// usage accumulators fed by message_start / message_delta.
 		usageIn, usageCached, usageOut int
-		stopReason        string
-		terminated        bool // stream completed or errored: stop reading
+		stopReason                     string
+		terminated                     bool // stream completed or errored: stop reading
 	)
 
 	// finish emits the final chunk, mirroring the OpenAI provider's single
