@@ -14,7 +14,7 @@ import (
 	cobottypes "github.com/liup215/cobot/types"
 )
 
-type usageFact struct{ in, out int }
+type usageFact struct{ in, out, cached int }
 
 type task struct {
 	sessionID string
@@ -41,12 +41,13 @@ func (s *Store) Push(sessionID string, msgs []cobottypes.Message) error {
 }
 
 // PushUsage queues a turn's usage fact to stamp after the queued messages
-// land. Zero measurements are skipped — the estimate stays honest.
-func (s *Store) PushUsage(sessionID string, input, output int) {
+// land. Zero measurements are skipped — the estimate stays honest. cached is
+// the prefix-cache part of input (0 when the provider does not report it).
+func (s *Store) PushUsage(sessionID string, input, output, cached int) {
 	if sessionID == "" || (input <= 0 && output <= 0) {
 		return
 	}
-	_ = s.enqueue(task{sessionID: sessionID, usage: &usageFact{in: input, out: output}})
+	_ = s.enqueue(task{sessionID: sessionID, usage: &usageFact{in: input, out: output, cached: cached}})
 }
 
 func (s *Store) enqueue(t task) error {
@@ -124,7 +125,7 @@ func (s *Store) worker() {
 				// The turn's messages must exist before the stamp targets
 				// their assistant row — apply everything queued first.
 				flushPending()
-				if err := s.StampUsage(t.sessionID, t.usage.in, t.usage.out); err != nil {
+				if err := s.StampUsage(t.sessionID, t.usage.in, t.usage.out, t.usage.cached); err != nil {
 					slog.Warn("transcript: stamp usage failed", "session", t.sessionID, "err", err)
 				}
 				continue

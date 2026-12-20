@@ -153,7 +153,7 @@ func (s *Store) init() error {
 	}
 	// Additive migrations (measured: flat DSN pragmas never applied, so
 	// databases created before this package may lack these columns).
-	for _, col := range []string{"usage_input", "usage_output"} {
+	for _, col := range []string{"usage_input", "usage_output", "usage_cached"} {
 		if err := addColumnIfMissing(s.db, "messages", col); err != nil {
 			return fmt.Errorf("transcript: migrate %s: %w", col, err)
 		}

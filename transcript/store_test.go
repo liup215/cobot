@@ -323,7 +323,7 @@ func TestStampUsageFacts(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := s.StampUsage(meta.ID, 1200, 30); err != nil {
+	if err := s.StampUsage(meta.ID, 1200, 30, 0); err != nil {
 		t.Fatalf("StampUsage: %v", err)
 	}
 	used, actual := s.ContextUsage(meta.ID)
@@ -353,7 +353,7 @@ func TestStampUsageFacts(t *testing.T) {
 	if err := s.Append(alone.ID, []cobottypes.Message{msg(cobottypes.RoleUser, "only a question")}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.StampUsage(alone.ID, 10, 10); err == nil {
+	if err := s.StampUsage(alone.ID, 10, 10, 0); err == nil {
 		t.Fatal("stamping a session with no assistant row must error")
 	}
 }
@@ -372,7 +372,7 @@ func TestQueueFIFOUsageStamp(t *testing.T) {
 	if err := s.Push(meta.ID, []cobottypes.Message{msg(cobottypes.RoleAssistant, "the assistant answer")}); err != nil {
 		t.Fatal(err)
 	}
-	s.PushUsage(meta.ID, 999, 8)
+	s.PushUsage(meta.ID, 999, 8, 0)
 	if err := s.Flush(); err != nil {
 		t.Fatalf("Flush: %v", err)
 	}
@@ -388,7 +388,7 @@ func TestQueueFIFOUsageStamp(t *testing.T) {
 
 	// Zero measurements never stamp.
 	before, _ := s.ContextUsage(meta.ID)
-	s.PushUsage(meta.ID, 0, 0)
+	s.PushUsage(meta.ID, 0, 0, 0)
 	if err := s.Flush(); err != nil {
 		t.Fatal(err)
 	}
@@ -423,7 +423,7 @@ func TestContextUsagePiRule(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.StampUsage(meta.ID, 1000, 40); err != nil {
+	if err := s.StampUsage(meta.ID, 1000, 40, 0); err != nil {
 		t.Fatal(err)
 	}
 	used, actual = s.ContextUsage(meta.ID)
@@ -568,7 +568,7 @@ func TestContextUsageBaselineSkipsDroppedRows(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The fact lands on the newest assistant row (seq 4).
-	if err := s.StampUsage(meta.ID, 4000, 100); err != nil {
+	if err := s.StampUsage(meta.ID, 4000, 100, 0); err != nil {
 		t.Fatal(err)
 	}
 	used, actual := s.ContextUsage(meta.ID)
@@ -673,7 +673,7 @@ func TestContextUsageIgnoresUsageFromBeforeTheCompaction(t *testing.T) {
 	if err := s.Append(meta.ID, msgs); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.StampUsage(meta.ID, 90000, 500); err != nil {
+	if err := s.StampUsage(meta.ID, 90000, 500, 0); err != nil {
 		t.Fatal(err)
 	}
 
@@ -706,7 +706,7 @@ func TestContextUsageIgnoresUsageFromBeforeTheCompaction(t *testing.T) {
 	if err := s.Append(meta.ID, []cobottypes.Message{msg(cobottypes.RoleAssistant, "post-compaction answer")}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.StampUsage(meta.ID, 7000, 200); err != nil {
+	if err := s.StampUsage(meta.ID, 7000, 200, 0); err != nil {
 		t.Fatal(err)
 	}
 	if used, actual := s.ContextUsage(meta.ID); !actual || used != 7200 {

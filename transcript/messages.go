@@ -73,10 +73,10 @@ func insertMessageTx(tx *sql.Tx, sessionID string, msg cobottypes.Message, seq i
 	if created.IsZero() {
 		created = time.Now()
 	}
-	_, err = tx.Exec(`INSERT INTO messages(session_id, role, content, reasoning_content, tool_calls, tool_call_id, seq, usage_input, usage_output, created_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?)`,
+	_, err = tx.Exec(`INSERT INTO messages(session_id, role, content, reasoning_content, tool_calls, tool_call_id, seq, usage_input, usage_output, usage_cached, created_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
 		sessionID, string(msg.Role), msg.Content, msg.ReasoningContent, string(toolCallsJSON), msg.ToolCallID,
-		seq, 0, 0, created.Format(time.RFC3339))
+		seq, 0, 0, 0, created.Format(time.RFC3339))
 	if err != nil {
 		return fmt.Errorf("transcript: insert message: %w", err)
 	}

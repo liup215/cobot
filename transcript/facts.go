@@ -16,8 +16,10 @@ import (
 // assistant row — the row that closes the request the usage measured. Call
 // timing guarantees "most recent" is the right turn (next stream start / run
 // end, before the next assistant row exists); the queue's FIFO guarantees the
-// row is already on disk.
-func (s *Store) StampUsage(sessionID string, input, output int) error {
+// row is already on disk. cached is the part of input the provider served
+// from its prefix cache (0 when unreported) — stored beside the counts so
+// cache hit rate is measurable from the database (cached/input).
+func (s *Store) StampUsage(sessionID string, input, output, cached int) error {
 	if err := s.ensure(); err != nil {
 		return err
 	}
@@ -26,8 +28,8 @@ func (s *Store) StampUsage(sessionID string, input, output int) error {
 		ORDER BY seq DESC LIMIT 1`, sessionID).Scan(&seq); err != nil {
 		return fmt.Errorf("transcript: find turn assistant row: %w", err)
 	}
-	res, err := s.db.Exec(`UPDATE messages SET usage_input = ?, usage_output = ? WHERE session_id = ? AND seq = ?`,
-		input, output, sessionID, seq)
+	res, err := s.db.Exec(`UPDATE messages SET usage_input = ?, usage_output = ?, usage_cached = ? WHERE session_id = ? AND seq = ?`,
+		input, output, cached, sessionID, seq)
 	if err != nil {
 		return fmt.Errorf("transcript: stamp usage: %w", err)
 	}
